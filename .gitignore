@@ -1,0 +1,20 @@
+# Build artifacts
+bin/
+obj/
+*.exe
+*.pdb
+*.tmp
+
+# Visual Studio / User settings
+.vs/
+*.user
+*.suo
+
+# Runtime logs
+Logs/
+*.log
+
+# Sample / Test Excel files
+*.xlsx
+*.xlsm
+*.xls
