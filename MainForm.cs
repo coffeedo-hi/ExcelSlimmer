@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -9,13 +10,29 @@ namespace ExcelSlimmer
 {
     public class MainForm : Form
     {
+        private class QueuedFileItem
+        {
+            public string FullPath { get; set; }
+            public string DisplayText { get; set; }
+
+            public override string ToString()
+            {
+                return DisplayText;
+            }
+        }
+
         private readonly AppLogger _logger;
         private readonly ExcelCompressor _compressor;
 
+        private GroupBox _grpFile;
         private Panel _dropPanel;
         private Label _lblDropHint;
-        private TextBox _txtFilePath;
+        private ListBox _lstFiles;
         private Button _btnBrowse;
+        private Button _btnRemoveSelected;
+        private Button _btnClearFiles;
+
+        private readonly HashSet<string> _queuedFileSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         private CheckBox _chkCleanEmpty;
         private CheckBox _chkCompressImages;
@@ -54,8 +71,8 @@ namespace ExcelSlimmer
 
             _logger.LogInfo("應用程式已啟動 (EXCEL減肥壓縮工具 ver1.0)。");
             AppendStatus("歡迎使用 EXCEL減肥壓縮工具 ver1.0！", Color.FromArgb(30, 80, 140), true);
-            AppendStatus("• 請點擊「瀏覽...」選擇 Excel 檔案，或直接將 .xlsx / .xlsm 檔案拖曳到視窗中。", Color.FromArgb(70, 70, 70), false);
-            AppendStatus("• 執行後會自動另存新檔（檔名加上 _compressed），絕不覆蓋或破壞原始檔案。", Color.FromArgb(70, 70, 70), false);
+            AppendStatus("• 可一次拖曳多個 .xlsx / .xlsm 檔案（或資料夾）進視窗，或點擊「瀏覽新增...」複選檔案。", Color.FromArgb(70, 70, 70), false);
+            AppendStatus("• 執行後會各自另存新檔（檔名加上 _compressed），絕不覆蓋或破壞原始檔案。", Color.FromArgb(70, 70, 70), false);
             AppendStatus("• LOG 紀錄位置：" + _logger.CurrentLogFilePath
                 + (_logger.UsingFallbackDirectory ? "（程式目錄無寫入權限，已自動改存本機資料夾）" : ""), Color.Gray, false);
             AppendStatus("----------------------------------------------------------------", Color.Silver, false);
@@ -64,8 +81,8 @@ namespace ExcelSlimmer
         private void InitializeUI()
         {
             Text = "EXCEL減肥壓縮工具 ver1.0";
-            Size = new Size(760, 730);
-            MinimumSize = new Size(700, 670);
+            Size = new Size(780, 770);
+            MinimumSize = new Size(720, 710);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.FromArgb(245, 247, 250);
             Font = new Font("Microsoft JhengHei UI", 9.5F, FontStyle.Regular);
@@ -116,18 +133,18 @@ namespace ExcelSlimmer
             mainPanel.Dock = DockStyle.Fill;
             mainPanel.Padding = new Padding(18, 14, 18, 14);
 
-            // 1. Drop Zone + File Input Group
-            GroupBox grpFile = new GroupBox();
-            grpFile.Text = " 1. 選擇或拖曳 Excel 檔案 ";
-            grpFile.Dock = DockStyle.Top;
-            grpFile.Height = 132;
-            grpFile.Font = new Font("Microsoft JhengHei UI", 9.5F, FontStyle.Bold);
-            grpFile.ForeColor = Color.FromArgb(40, 40, 40);
-            grpFile.Padding = new Padding(12, 8, 12, 10);
+            // 1. Drop Zone + File Queue Group
+            _grpFile = new GroupBox();
+            _grpFile.Text = " 1. 選擇或拖曳 Excel 檔案（支援同時多檔拖曳，目前 0 個檔案） ";
+            _grpFile.Dock = DockStyle.Top;
+            _grpFile.Height = 166;
+            _grpFile.Font = new Font("Microsoft JhengHei UI", 9.5F, FontStyle.Bold);
+            _grpFile.ForeColor = Color.FromArgb(40, 40, 40);
+            _grpFile.Padding = new Padding(12, 8, 12, 10);
 
             _dropPanel = new Panel();
             _dropPanel.Dock = DockStyle.Top;
-            _dropPanel.Height = 52;
+            _dropPanel.Height = 44;
             _dropPanel.BackColor = Color.FromArgb(236, 246, 240);
             _dropPanel.BorderStyle = BorderStyle.FixedSingle;
             _dropPanel.AllowDrop = true;
@@ -136,7 +153,7 @@ namespace ExcelSlimmer
             _dropPanel.DragLeave += OnFormDragLeave;
 
             _lblDropHint = new Label();
-            _lblDropHint.Text = "將 Excel 檔案 (.xlsx / .xlsm) 拖曳到此處，或使用下方「瀏覽...」按鈕選擇";
+            _lblDropHint.Text = "將一或多個 Excel 檔案 (.xlsx / .xlsm) 拖曳到此處，或點擊右側「瀏覽新增...」複選";
             _lblDropHint.Dock = DockStyle.Fill;
             _lblDropHint.TextAlign = ContentAlignment.MiddleCenter;
             _lblDropHint.Font = new Font("Microsoft JhengHei UI", 9.5F, FontStyle.Regular);
@@ -145,37 +162,67 @@ namespace ExcelSlimmer
             _lblDropHint.Click += OnBrowseClick;
             _dropPanel.Controls.Add(_lblDropHint);
 
-            Panel fileRowPanel = new Panel();
-            fileRowPanel.Dock = DockStyle.Bottom;
-            fileRowPanel.Height = 36;
-            fileRowPanel.Padding = new Padding(0, 6, 0, 0);
+            Panel fileQueuePanel = new Panel();
+            fileQueuePanel.Dock = DockStyle.Fill;
+            fileQueuePanel.Padding = new Padding(0, 8, 0, 0);
+
+            Panel fileBtnPanel = new Panel();
+            fileBtnPanel.Dock = DockStyle.Right;
+            fileBtnPanel.Width = 104;
+            fileBtnPanel.Padding = new Padding(8, 0, 0, 0);
 
             _btnBrowse = new Button();
-            _btnBrowse.Text = "瀏覽...";
-            _btnBrowse.Dock = DockStyle.Right;
-            _btnBrowse.Width = 96;
-            _btnBrowse.Font = new Font("Microsoft JhengHei UI", 9.5F, FontStyle.Regular);
-            _btnBrowse.BackColor = Color.White;
+            _btnBrowse.Text = "瀏覽新增...";
+            _btnBrowse.Dock = DockStyle.Top;
+            _btnBrowse.Height = 28;
+            _btnBrowse.Font = new Font("Microsoft JhengHei UI", 9F, FontStyle.Regular);
             _btnBrowse.FlatStyle = FlatStyle.System;
             _btnBrowse.Click += OnBrowseClick;
 
-            Panel spacerFile = new Panel();
-            spacerFile.Dock = DockStyle.Right;
-            spacerFile.Width = 8;
+            Panel btnSp1 = new Panel { Dock = DockStyle.Top, Height = 5 };
 
-            _txtFilePath = new TextBox();
-            _txtFilePath.Dock = DockStyle.Fill;
-            _txtFilePath.Font = new Font("Microsoft JhengHei UI", 9.5F, FontStyle.Regular);
-            _txtFilePath.AllowDrop = true;
-            _txtFilePath.DragEnter += OnFormDragEnter;
-            _txtFilePath.DragDrop += OnFormDragDrop;
+            _btnRemoveSelected = new Button();
+            _btnRemoveSelected.Text = "移除選取";
+            _btnRemoveSelected.Dock = DockStyle.Top;
+            _btnRemoveSelected.Height = 28;
+            _btnRemoveSelected.Font = new Font("Microsoft JhengHei UI", 9F, FontStyle.Regular);
+            _btnRemoveSelected.FlatStyle = FlatStyle.System;
+            _btnRemoveSelected.Enabled = false;
+            _btnRemoveSelected.Click += OnRemoveSelectedClick;
 
-            fileRowPanel.Controls.Add(_txtFilePath);
-            fileRowPanel.Controls.Add(spacerFile);
-            fileRowPanel.Controls.Add(_btnBrowse);
+            Panel btnSp2 = new Panel { Dock = DockStyle.Top, Height = 5 };
 
-            grpFile.Controls.Add(fileRowPanel);
-            grpFile.Controls.Add(_dropPanel);
+            _btnClearFiles = new Button();
+            _btnClearFiles.Text = "清空清單";
+            _btnClearFiles.Dock = DockStyle.Top;
+            _btnClearFiles.Height = 28;
+            _btnClearFiles.Font = new Font("Microsoft JhengHei UI", 9F, FontStyle.Regular);
+            _btnClearFiles.FlatStyle = FlatStyle.System;
+            _btnClearFiles.Enabled = false;
+            _btnClearFiles.Click += OnClearFilesClick;
+
+            fileBtnPanel.Controls.Add(_btnClearFiles);
+            fileBtnPanel.Controls.Add(btnSp2);
+            fileBtnPanel.Controls.Add(_btnRemoveSelected);
+            fileBtnPanel.Controls.Add(btnSp1);
+            fileBtnPanel.Controls.Add(_btnBrowse);
+
+            _lstFiles = new ListBox();
+            _lstFiles.Dock = DockStyle.Fill;
+            _lstFiles.Font = new Font("Microsoft JhengHei UI", 9F, FontStyle.Regular);
+            _lstFiles.SelectionMode = SelectionMode.MultiExtended;
+            _lstFiles.HorizontalScrollbar = true;
+            _lstFiles.IntegralHeight = false;
+            _lstFiles.AllowDrop = true;
+            _lstFiles.DragEnter += OnFormDragEnter;
+            _lstFiles.DragDrop += OnFormDragDrop;
+            _lstFiles.KeyDown += OnFileListKeyDown;
+
+            fileQueuePanel.Controls.Add(_lstFiles);
+            fileQueuePanel.Controls.Add(fileBtnPanel);
+
+            _grpFile.Controls.Add(fileQueuePanel);
+            _grpFile.Controls.Add(_dropPanel);
 
             // 2. Compression Options Group
             GroupBox grpOptions = new GroupBox();
@@ -408,7 +455,7 @@ namespace ExcelSlimmer
             mainPanel.Controls.Add(actionPanel);
             mainPanel.Controls.Add(grpOptions);
             mainPanel.Controls.Add(sp1);
-            mainPanel.Controls.Add(grpFile);
+            mainPanel.Controls.Add(_grpFile);
 
             // Footer Panel (bottom-left credit)
             Panel footerPanel = new Panel();
@@ -464,7 +511,7 @@ namespace ExcelSlimmer
             {
                 e.Effect = DragDropEffects.Copy;
                 _dropPanel.BackColor = Color.FromArgb(204, 236, 218);
-                _lblDropHint.Text = "放開滑鼠即可載入此 Excel 檔案！";
+                _lblDropHint.Text = "放開滑鼠即可載入所有 Excel 檔案！";
             }
             else
             {
@@ -482,18 +529,17 @@ namespace ExcelSlimmer
             ResetDropZoneVisual();
             if (_isRunning) return;
 
-            string[] files = e.Data.GetData(DataFormats.FileDrop) as string[];
-            if (files != null && files.Length > 0)
+            string[] droppedPaths = e.Data.GetData(DataFormats.FileDrop) as string[];
+            if (droppedPaths != null && droppedPaths.Length > 0)
             {
-                string file = files[0];
-                SetSelectedFile(file, "拖曳載入");
+                AddFilesToQueue(droppedPaths, "拖曳載入");
             }
         }
 
         private void ResetDropZoneVisual()
         {
             _dropPanel.BackColor = Color.FromArgb(236, 246, 240);
-            _lblDropHint.Text = "將 Excel 檔案 (.xlsx / .xlsm) 拖曳到此處，或使用下方「瀏覽...」按鈕選擇";
+            _lblDropHint.Text = "將一或多個 Excel 檔案 (.xlsx / .xlsm) 拖曳到此處，或點擊右側「瀏覽新增...」複選";
         }
 
         private void OnBrowseClick(object sender, EventArgs e)
@@ -502,30 +548,170 @@ namespace ExcelSlimmer
 
             using (OpenFileDialog ofd = new OpenFileDialog())
             {
-                ofd.Title = "選擇要壓縮減肥的 Excel 檔案";
+                ofd.Title = "選擇要壓縮減肥的 Excel 檔案（可複選）";
                 ofd.Filter = "Excel 活頁簿 (*.xlsx;*.xlsm)|*.xlsx;*.xlsm|所有檔案 (*.*)|*.*";
                 ofd.CheckFileExists = true;
-                if (ofd.ShowDialog(this) == DialogResult.OK)
+                ofd.Multiselect = true;
+                if (ofd.ShowDialog(this) == DialogResult.OK && ofd.FileNames.Length > 0)
                 {
-                    SetSelectedFile(ofd.FileName, "瀏覽選取");
+                    AddFilesToQueue(ofd.FileNames, "瀏覽選取");
                 }
             }
         }
 
-        private void SetSelectedFile(string filePath, string sourceMethod)
+        private void OnRemoveSelectedClick(object sender, EventArgs e)
         {
-            _txtFilePath.Text = filePath;
-            _logger.LogInfo(string.Format("使用者透過[{0}]選取檔案：{1}", sourceMethod, filePath));
+            if (_isRunning || _lstFiles.SelectedIndices.Count == 0) return;
 
-            if (File.Exists(filePath))
+            List<int> indices = new List<int>();
+            foreach (int idx in _lstFiles.SelectedIndices)
             {
-                FileInfo fi = new FileInfo(filePath);
-                AppendStatus(string.Format("[{0:HH:mm:ss}] 已載入檔案：{1}（目前大小：{2}）",
-                    DateTime.Now, filePath, ExcelCompressor.FormatBytes(fi.Length)), Color.FromArgb(30, 80, 140), false);
+                indices.Add(idx);
             }
-            else
+            indices.Sort();
+
+            for (int i = indices.Count - 1; i >= 0; i--)
             {
-                AppendStatus(string.Format("[{0:HH:mm:ss}] 警告：路徑不存在 -> {1}", DateTime.Now, filePath), Color.DarkOrange, false);
+                int idx = indices[i];
+                QueuedFileItem item = _lstFiles.Items[idx] as QueuedFileItem;
+                if (item != null)
+                {
+                    _queuedFileSet.Remove(item.FullPath);
+                }
+                _lstFiles.Items.RemoveAt(idx);
+            }
+
+            UpdateFileQueueStatus();
+        }
+
+        private void OnClearFilesClick(object sender, EventArgs e)
+        {
+            if (_isRunning) return;
+
+            _lstFiles.Items.Clear();
+            _queuedFileSet.Clear();
+            UpdateFileQueueStatus();
+            AppendStatus(string.Format("[{0:HH:mm:ss}] 已清空待處理檔案清單。", DateTime.Now), Color.Gray, false);
+        }
+
+        private void OnFileListKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Delete)
+            {
+                OnRemoveSelectedClick(sender, EventArgs.Empty);
+                e.Handled = true;
+            }
+        }
+
+        private void UpdateFileQueueStatus()
+        {
+            int count = _lstFiles.Items.Count;
+            _grpFile.Text = string.Format(" 1. 選擇或拖曳 Excel 檔案（支援同時多檔拖曳，目前 {0} 個檔案） ", count);
+            _btnRemoveSelected.Enabled = !_isRunning && count > 0;
+            _btnClearFiles.Enabled = !_isRunning && count > 0;
+        }
+
+        private void AddFilesToQueue(IEnumerable<string> inputPaths, string sourceMethod)
+        {
+            List<string> candidateFiles = new List<string>();
+            foreach (string rawPath in inputPaths)
+            {
+                if (string.IsNullOrWhiteSpace(rawPath)) continue;
+                string trimmed = rawPath.Trim().Trim('"');
+
+                try
+                {
+                    if (Directory.Exists(trimmed))
+                    {
+                        string[] dirFiles = Directory.GetFiles(trimmed);
+                        foreach (string df in dirFiles)
+                        {
+                            string ext = Path.GetExtension(df).ToLowerInvariant();
+                            if (ext == ".xlsx" || ext == ".xlsm")
+                            {
+                                candidateFiles.Add(df);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        candidateFiles.Add(trimmed);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(string.Format("讀取路徑失敗 ({0})：{1}", trimmed, ex.Message));
+                }
+            }
+
+            int addedCount = 0;
+            int skippedDupCount = 0;
+            int skippedUnsupportedCount = 0;
+
+            foreach (string path in candidateFiles)
+            {
+                string fullPath;
+                try
+                {
+                    fullPath = Path.GetFullPath(path);
+                }
+                catch
+                {
+                    skippedUnsupportedCount++;
+                    continue;
+                }
+
+                if (!File.Exists(fullPath))
+                {
+                    AppendStatus(string.Format("[{0:HH:mm:ss}] 警告：路徑不存在 -> {1}", DateTime.Now, fullPath), Color.DarkOrange, false);
+                    _logger.LogWarning(string.Format("使用者透過[{0}]載入不存在之路徑：{1}", sourceMethod, fullPath));
+                    continue;
+                }
+
+                string ext = Path.GetExtension(fullPath).ToLowerInvariant();
+                if (ext != ".xlsx" && ext != ".xlsm")
+                {
+                    skippedUnsupportedCount++;
+                    _logger.LogWarning(string.Format("略過不支援格式 ({0})：{1}", ext, fullPath));
+                    continue;
+                }
+
+                if (_queuedFileSet.Contains(fullPath))
+                {
+                    skippedDupCount++;
+                    continue;
+                }
+
+                FileInfo fi = new FileInfo(fullPath);
+                QueuedFileItem item = new QueuedFileItem
+                {
+                    FullPath = fullPath,
+                    DisplayText = string.Format("{0}  ({1})  -  {2}",
+                        fi.Name, ExcelCompressor.FormatBytes(fi.Length), fullPath)
+                };
+
+                _queuedFileSet.Add(fullPath);
+                _lstFiles.Items.Add(item);
+                addedCount++;
+
+                _logger.LogInfo(string.Format("使用者透過[{0}]加入檔案：{1} ({2})",
+                    sourceMethod, fullPath, ExcelCompressor.FormatBytes(fi.Length)));
+            }
+
+            UpdateFileQueueStatus();
+
+            if (addedCount > 0)
+            {
+                AppendStatus(string.Format("[{0:HH:mm:ss}] 透過[{1}]新增 {2} 個 Excel 檔案（清單共 {3} 個）。",
+                    DateTime.Now, sourceMethod, addedCount, _lstFiles.Items.Count), Color.FromArgb(30, 80, 140), false);
+            }
+            if (skippedDupCount > 0)
+            {
+                AppendStatus(string.Format("[{0:HH:mm:ss}] 已自動略過 {1} 個重複檔案。", DateTime.Now, skippedDupCount), Color.Gray, false);
+            }
+            if (skippedUnsupportedCount > 0)
+            {
+                AppendStatus(string.Format("[{0:HH:mm:ss}] 已略過 {1} 個非 .xlsx / .xlsm 格式檔案。", DateTime.Now, skippedUnsupportedCount), Color.DarkOrange, false);
             }
         }
 
@@ -533,12 +719,21 @@ namespace ExcelSlimmer
         {
             if (_isRunning) return;
 
-            string inputPath = _txtFilePath.Text.Trim().Trim('"');
-            if (string.IsNullOrEmpty(inputPath))
+            if (_lstFiles.Items.Count == 0)
             {
-                MessageBox.Show(this, "請先選擇或拖曳一個 Excel 檔案 (.xlsx / .xlsm)！", "尚未選擇檔案", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                _logger.LogWarning("使用者點擊執行，但尚未選擇任何檔案。");
+                MessageBox.Show(this, "請先選擇或拖曳至少一個 Excel 檔案 (.xlsx / .xlsm)！", "尚未選擇檔案", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                _logger.LogWarning("使用者點擊執行，但待處理清單為空。");
                 return;
+            }
+
+            List<string> filesToProcess = new List<string>();
+            foreach (object obj in _lstFiles.Items)
+            {
+                QueuedFileItem item = obj as QueuedFileItem;
+                if (item != null)
+                {
+                    filesToProcess.Add(item.FullPath);
+                }
             }
 
             CompressionOptions options = new CompressionOptions
@@ -554,90 +749,131 @@ namespace ExcelSlimmer
                 MinifyXml = _chkMinifyXml.Checked
             };
 
+            int totalFiles = filesToProcess.Count;
             SetRunningState(true);
             _progressBar.Value = 0;
             _lblProgressText.Text = "準備中...";
             UpdateSummaryBanner(Color.FromArgb(255, 248, 225), Color.FromArgb(140, 95, 10),
-                "執行中...", "正在處理 Excel 檔案，請稍候（原檔不會被修改）...");
+                string.Format("執行中（共 {0} 個檔案）...", totalFiles),
+                "正在批次處理 Excel 檔案，請稍候（原檔不會被修改）...");
 
-            AppendStatus(string.Format("[{0:HH:mm:ss}] 開始執行壓縮：{1}", DateTime.Now, Path.GetFileName(inputPath)),
+            _logger.LogInfo(string.Format("========== 開始批次執行壓縮減肥（共 {0} 個檔案）==========", totalFiles));
+            AppendStatus(string.Format("[{0:HH:mm:ss}] 開始批次執行壓縮（共 {1} 個檔案）：", DateTime.Now, totalFiles),
                 Color.FromArgb(24, 90, 58), true);
 
-            Action<int, string> progressCallback = (percent, msg) =>
+            int successCount = 0;
+            int failCount = 0;
+            long totalOriginalBytes = 0;
+            long totalCompressedBytes = 0;
+            Stopwatch batchSw = Stopwatch.StartNew();
+
+            for (int i = 0; i < totalFiles; i++)
             {
-                if (IsDisposed) return;
-                BeginInvoke((Action)(() =>
+                string inputPath = filesToProcess[i];
+                string fileName = Path.GetFileName(inputPath);
+                int currentIdx = i;
+
+                AppendStatus(string.Format("▶ [{0}/{1}] 處理中：{2}", i + 1, totalFiles, fileName),
+                    Color.FromArgb(30, 80, 140), true);
+
+                Action<int, string> progressCallback = (percent, msg) =>
                 {
-                    _progressBar.Value = Math.Max(0, Math.Min(100, percent));
-                    _lblProgressText.Text = msg;
-                }));
-            };
+                    if (IsDisposed) return;
+                    BeginInvoke((Action)(() =>
+                    {
+                        int overallPct = (int)(((currentIdx + (Math.Max(0, Math.Min(100, percent)) / 100.0)) / totalFiles) * 100.0);
+                        _progressBar.Value = Math.Max(0, Math.Min(100, overallPct));
+                        _lblProgressText.Text = string.Format("[{0}/{1}] {2} - {3}", currentIdx + 1, totalFiles, fileName, msg);
+                    }));
+                };
 
-            CompressionResult result = await Task.Run(() => _compressor.Compress(inputPath, options, progressCallback));
+                CompressionResult result = await Task.Run(() => _compressor.Compress(inputPath, options, progressCallback));
 
-            SetRunningState(false);
-
-            if (result.Success)
-            {
-                _lastOutputPath = result.OutputPath;
-                _btnOpenOutputFolder.Enabled = true;
-
-                string savedStr = ExcelCompressor.FormatBytes(result.SavedBytes);
-                string origStr = ExcelCompressor.FormatBytes(result.OriginalBytes);
-                string newStr = ExcelCompressor.FormatBytes(result.CompressedBytes);
-
-                if (result.UsedOriginalCopyBecauseNoSmaller)
+                if (result.Success)
                 {
-                    UpdateSummaryBanner(
-                        Color.FromArgb(232, 245, 238),
-                        Color.FromArgb(24, 106, 62),
-                        string.Format("執行成功（檔案已處於最佳壓縮狀態，另存新檔完成）"),
-                        string.Format("原始大小：{0} -> 新檔大小：{1}（未再縮小，已安全另存新檔）", origStr, newStr));
+                    successCount++;
+                    totalOriginalBytes += result.OriginalBytes;
+                    totalCompressedBytes += result.CompressedBytes;
+                    _lastOutputPath = result.OutputPath;
+                    _btnOpenOutputFolder.Enabled = true;
+
+                    string savedStr = ExcelCompressor.FormatBytes(result.SavedBytes);
+                    string origStr = ExcelCompressor.FormatBytes(result.OriginalBytes);
+                    string newStr = ExcelCompressor.FormatBytes(result.CompressedBytes);
+
+                    AppendStatus(string.Format("  ✔ 成功：{0} → {1}（減少 {2} / {3:F2}%，耗時 {4:F2}s）",
+                        origStr, newStr, savedStr, result.SavedPercent, result.Elapsed.TotalSeconds),
+                        Color.FromArgb(20, 120, 60), true);
+                    AppendStatus(string.Format("    明細：掃描 {0} 工作表｜移除 {1:N0} 空白列、{2:N0} 空白格｜刪除 {3} 裁剪區（省 {4}）｜壓縮 {5} 圖片（省 {6}，{7} PNG轉JPEG）｜移除快取：{8}",
+                        result.SheetsProcessed,
+                        result.EmptyRowsRemoved,
+                        result.EmptyCellsRemoved,
+                        result.ImagesCropped,
+                        ExcelCompressor.FormatBytes(result.CroppedBytesSaved),
+                        result.ImagesCompressed,
+                        ExcelCompressor.FormatBytes(result.ImageBytesSaved),
+                        result.PngConvertedToJpeg,
+                        result.CalcChainRemoved ? "是" : "否"), Color.FromArgb(70, 70, 70), false);
+                    AppendStatus(string.Format("    另存新檔：{0}", result.OutputPath), Color.FromArgb(30, 80, 140), false);
+                    if (result.HasVbaMacros)
+                    {
+                        AppendStatus("    ⚠ 安全提示：此檔案為含巨集活頁簿 (.xlsm)，已原封保留 VBA 巨集，請確認檔案來源可信。", Color.DarkOrange, false);
+                    }
                 }
                 else
                 {
-                    UpdateSummaryBanner(
-                        Color.FromArgb(228, 247, 234),
-                        Color.FromArgb(20, 108, 60),
-                        string.Format("執行成功！成功減肥 {0}（減少 {1:F2}%）", savedStr, result.SavedPercent),
-                        string.Format("原始：{0}  →  壓縮後：{1}  |  耗時：{2:F2} 秒", origStr, newStr, result.Elapsed.TotalSeconds));
+                    failCount++;
+                    AppendStatus("  ✘ 失敗：" + result.ErrorMessage, Color.FromArgb(185, 30, 30), true);
                 }
+            }
 
-                AppendStatus("  ✔ 執行結果：成功", Color.FromArgb(20, 120, 60), true);
-                AppendStatus(string.Format("  • 原始大小：{0} ({1:N0} bytes)", origStr, result.OriginalBytes), Color.Black, false);
-                AppendStatus(string.Format("  • 壓縮後大小：{0} ({1:N0} bytes)", newStr, result.CompressedBytes), Color.Black, false);
-                AppendStatus(string.Format("  • 減肥成果：減少 {0}（{1:F2}%）", savedStr, result.SavedPercent), Color.FromArgb(20, 120, 60), true);
-                AppendStatus(string.Format("  • 處理明細：掃描 {0} 張工作表｜移除 {1:N0} 空白列、{2:N0} 空白儲存格｜刪除 {3} 張圖片裁剪區（省下 {4}）｜壓縮 {5} 張圖片（省下 {6}，其中 {7} 張不透明 PNG 轉為 JPEG）｜移除運算快取：{8}",
-                    result.SheetsProcessed,
-                    result.EmptyRowsRemoved,
-                    result.EmptyCellsRemoved,
-                    result.ImagesCropped,
-                    ExcelCompressor.FormatBytes(result.CroppedBytesSaved),
-                    result.ImagesCompressed,
-                    ExcelCompressor.FormatBytes(result.ImageBytesSaved),
-                    result.PngConvertedToJpeg,
-                    result.CalcChainRemoved ? "是" : "否"), Color.FromArgb(70, 70, 70), false);
-                AppendStatus(string.Format("  • 另存新檔：{0}", result.OutputPath), Color.FromArgb(30, 80, 140), false);
-                if (result.HasVbaMacros)
-                {
-                    AppendStatus("  ⚠ 安全提示：此檔案為含巨集活頁簿 (.xlsm)，已原封保留 VBA 巨集，請確認檔案來源可信。", Color.DarkOrange, false);
-                }
-                AppendStatus(string.Format("  • 耗時：{0:F2} 秒", result.Elapsed.TotalSeconds), Color.Gray, false);
-                AppendStatus("----------------------------------------------------------------", Color.Silver, false);
+            batchSw.Stop();
+            SetRunningState(false);
+            _progressBar.Value = 100;
+            _lblProgressText.Text = string.Format("批次完成（成功 {0} / 失敗 {1}）", successCount, failCount);
+
+            long totalSavedBytes = totalOriginalBytes - totalCompressedBytes;
+            double totalSavedPct = totalOriginalBytes > 0 ? ((double)totalSavedBytes / totalOriginalBytes) * 100.0 : 0.0;
+            string totalOrigStr = ExcelCompressor.FormatBytes(totalOriginalBytes);
+            string totalNewStr = ExcelCompressor.FormatBytes(totalCompressedBytes);
+            string totalSavedStr = ExcelCompressor.FormatBytes(totalSavedBytes);
+
+            if (failCount == 0 && successCount > 0)
+            {
+                UpdateSummaryBanner(
+                    Color.FromArgb(228, 247, 234),
+                    Color.FromArgb(20, 108, 60),
+                    totalFiles == 1
+                        ? string.Format("執行成功！成功減肥 {0}（減少 {1:F2}%）", totalSavedStr, totalSavedPct)
+                        : string.Format("批次執行成功（共 {0} 個檔案）！總計減肥 {1}（減少 {2:F2}%）", successCount, totalSavedStr, totalSavedPct),
+                    string.Format("原始總計：{0}  →  壓縮後總計：{1}  |  總耗時：{2:F2} 秒", totalOrigStr, totalNewStr, batchSw.Elapsed.TotalSeconds));
+            }
+            else if (successCount > 0)
+            {
+                UpdateSummaryBanner(
+                    Color.FromArgb(255, 244, 224),
+                    Color.FromArgb(160, 90, 10),
+                    string.Format("批次部分完成：成功 {0} 筆、失敗 {1} 筆（成功檔案共減肥 {2} / {3:F2}%）",
+                        successCount, failCount, totalSavedStr, totalSavedPct),
+                    string.Format("原始：{0}  →  壓縮後：{1}  |  請查看下方顯示框與 LOG 了解失敗原因", totalOrigStr, totalNewStr));
             }
             else
             {
                 UpdateSummaryBanner(
                     Color.FromArgb(253, 235, 235),
                     Color.FromArgb(175, 35, 35),
-                    "執行失敗！",
-                    result.ErrorMessage);
-
-                AppendStatus("  ✘ 執行結果：失敗", Color.FromArgb(185, 30, 30), true);
-                AppendStatus("  • 失敗原因：" + result.ErrorMessage, Color.FromArgb(185, 30, 30), false);
-                AppendStatus("  • 詳細錯誤已寫入 LOG：" + _logger.CurrentLogFilePath, Color.Gray, false);
-                AppendStatus("----------------------------------------------------------------", Color.Silver, false);
+                    string.Format("執行失敗（共 {0} 筆皆失敗）！", failCount),
+                    "請查看下方執行狀況顯示框或點擊「檢視 LOG 紀錄」確認失敗原因。");
             }
+
+            _logger.LogInfo(string.Format(
+                "========== 批次執行結束：成功 {0} 筆、失敗 {1} 筆 | 總原始：{2} -> 總壓縮後：{3} | 總減少：{4} ({5:F2}%) | 總耗時：{6:F2} 秒 ==========",
+                successCount, failCount, totalOrigStr, totalNewStr, totalSavedStr, totalSavedPct, batchSw.Elapsed.TotalSeconds));
+
+            AppendStatus(string.Format("■ 批次總結：成功 {0} 筆、失敗 {1} 筆｜總減肥：{2}（{3:F2}%）｜總耗時：{4:F2} 秒",
+                successCount, failCount, totalSavedStr, totalSavedPct, batchSw.Elapsed.TotalSeconds),
+                failCount == 0 ? Color.FromArgb(20, 120, 60) : Color.DarkOrange, true);
+            AppendStatus("----------------------------------------------------------------", Color.Silver, false);
         }
 
         private void OnOpenOutputFolderClick(object sender, EventArgs e)
@@ -720,7 +956,9 @@ namespace ExcelSlimmer
             _isRunning = running;
             _btnExecute.Enabled = !running;
             _btnBrowse.Enabled = !running;
-            _txtFilePath.Enabled = !running;
+            _lstFiles.Enabled = !running;
+            _btnRemoveSelected.Enabled = !running && _lstFiles.Items.Count > 0;
+            _btnClearFiles.Enabled = !running && _lstFiles.Items.Count > 0;
             _chkCleanEmpty.Enabled = !running;
             _chkCompressImages.Enabled = !running;
             _chkDeleteCroppedImages.Enabled = !running;
