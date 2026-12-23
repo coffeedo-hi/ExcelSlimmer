@@ -90,8 +90,8 @@ namespace ExcelSlimmer
         private void InitializeUI()
         {
             Text = "EXCEL減肥壓縮工具 ver1.1";
-            Size = new Size(780, 820);
-            MinimumSize = new Size(720, 760);
+            Size = new Size(780, 860);
+            MinimumSize = new Size(720, 800);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.FromArgb(245, 247, 250);
             Font = new Font("Microsoft JhengHei UI", 9.5F, FontStyle.Regular);
@@ -146,7 +146,7 @@ namespace ExcelSlimmer
             _grpFile = new GroupBox();
             _grpFile.Text = " 1. 選擇或拖曳 Excel 檔案（支援同時多檔拖曳，目前 0 個檔案） ";
             _grpFile.Dock = DockStyle.Top;
-            _grpFile.Height = 198;
+            _grpFile.Height = 210;
             _grpFile.Font = new Font("Microsoft JhengHei UI", 9.5F, FontStyle.Bold);
             _grpFile.ForeColor = Color.FromArgb(40, 40, 40);
             _grpFile.Padding = new Padding(12, 8, 12, 8);
