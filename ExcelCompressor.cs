@@ -8,6 +8,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
@@ -21,10 +22,12 @@ namespace ExcelSlimmer
         public bool CompressImages { get; set; }
         public bool DeleteCroppedImageAreas { get; set; }
         public bool ConvertOpaquePngToJpeg { get; set; }
+        public bool DeduplicateImages { get; set; }
         public int TargetPpi { get; set; }
         public int JpegQuality { get; set; }
         public int MaxImageDimension { get; set; }
         public bool RemoveCalcChain { get; set; }
+        public bool RemovePrinterSettingsAndThumbnails { get; set; }
         public bool MinifyXml { get; set; }
         public string OutputDirectory { get; set; }
 
@@ -34,10 +37,12 @@ namespace ExcelSlimmer
             CompressImages = true;
             DeleteCroppedImageAreas = true;
             ConvertOpaquePngToJpeg = true;
+            DeduplicateImages = true;
             TargetPpi = 150;
             JpegQuality = 75;
             MaxImageDimension = 1920;
             RemoveCalcChain = true;
+            RemovePrinterSettingsAndThumbnails = true;
             MinifyXml = true;
             OutputDirectory = null;
         }
@@ -69,6 +74,10 @@ namespace ExcelSlimmer
         public int ImagesCropped { get; set; }
         public long CroppedBytesSaved { get; set; }
         public int PngConvertedToJpeg { get; set; }
+        public int DuplicateImagesRemoved { get; set; }
+        public long DuplicateImageBytesSaved { get; set; }
+        public int PrinterSettingsAndThumbnailsRemoved { get; set; }
+        public long PrinterSettingsBytesSaved { get; set; }
         public bool CalcChainRemoved { get; set; }
         public bool HasVbaMacros { get; set; }
         public bool UsedOriginalCopyBecauseNoSmaller { get; set; }
@@ -169,6 +178,7 @@ namespace ExcelSlimmer
                     HashSet<string> croppedMediaPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     Dictionary<string, string> renamedMediaMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     Dictionary<string, Dictionary<string, string>> drawingRelsMap = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+                    HashSet<string> duplicateMediaToRemove = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
                     if (options.DeleteCroppedImageAreas || options.CompressImages)
                     {
@@ -183,6 +193,18 @@ namespace ExcelSlimmer
                             drawingRelsMap,
                             ref pass1ReadBytes,
                             reportProgress);
+                    }
+
+                    if (options.DeduplicateImages)
+                    {
+                        Report(reportProgress, 46, "正在檢查重複圖片...");
+                        DeduplicateMedia(
+                            sourceArchive,
+                            optimizedMediaMap,
+                            renamedMediaMap,
+                            duplicateMediaToRemove,
+                            result,
+                            ref pass1ReadBytes);
                     }
 
                     int totalEntries = sourceArchive.Entries.Count;
@@ -213,22 +235,51 @@ namespace ExcelSlimmer
                                 continue;
                             }
 
+                            // 1.5. Remove duplicate media entries if enabled
+                            if (duplicateMediaToRemove.Contains(normalizedName))
+                            {
+                                continue;
+                            }
+
+                            // 1.6. Remove printerSettings & thumbnail if enabled
+                            if (options.RemovePrinterSettingsAndThumbnails && IsPrinterSettingsOrThumbnail(normalizedName))
+                            {
+                                result.PrinterSettingsAndThumbnailsRemoved++;
+                                result.PrinterSettingsBytesSaved += entry.Length;
+                                _logger.LogInfo(string.Format("已移除附屬快取：{0} ({1})", normalizedName, FormatBytes(entry.Length)));
+                                continue;
+                            }
+
                             byte[] originalData = ReadEntryBytes(entry, ref pass2ReadBytes);
                             byte[] finalData = originalData;
                             string destEntryName = entry.FullName;
 
-                            // 2. Update [Content_Types].xml if calcChain removed or any PNG converted to JPEG
+                            // 2. Update [Content_Types].xml
                             if (string.Equals(normalizedName, "[Content_Types].xml", StringComparison.OrdinalIgnoreCase))
                             {
-                                finalData = UpdateContentTypes(originalData, hasCalcChain, renamedMediaMap, options.MinifyXml);
+                                finalData = UpdateContentTypes(
+                                    originalData,
+                                    hasCalcChain,
+                                    options.RemovePrinterSettingsAndThumbnails,
+                                    renamedMediaMap,
+                                    duplicateMediaToRemove,
+                                    options.MinifyXml);
                             }
-                            // 3. Update .rels files (calcChain removal + renamed PNG->JPEG targets)
+                            // 3. Update .rels files (calcChain removal + printer/thumbnail removal + renamed/deduped media targets)
                             else if (normalizedName.EndsWith(".rels", StringComparison.OrdinalIgnoreCase))
                             {
                                 byte[] relsData = originalData;
                                 if (hasCalcChain && string.Equals(normalizedName, "xl/_rels/workbook.xml.rels", StringComparison.OrdinalIgnoreCase))
                                 {
                                     relsData = RemoveCalcChainFromWorkbookRels(relsData, options.MinifyXml);
+                                }
+                                if (options.RemovePrinterSettingsAndThumbnails)
+                                {
+                                    byte[] cleanedRels = RemovePrinterAndThumbnailFromRels(relsData, options.MinifyXml);
+                                    if (cleanedRels != null)
+                                    {
+                                        relsData = cleanedRels;
+                                    }
                                 }
                                 if (renamedMediaMap.Count > 0)
                                 {
@@ -249,18 +300,21 @@ namespace ExcelSlimmer
                                 }
                                 finalData = relsData;
                             }
-                            // 4. Clean empty rows & cells in worksheets
-                            else if (options.CleanEmptyRowsAndCells && IsWorksheetXml(normalizedName))
+                            // 4. Clean empty rows & cells in worksheets (and strip <pageSetup r:id> if printerSettings removed)
+                            else if (IsWorksheetXml(normalizedName) && (options.CleanEmptyRowsAndCells || options.RemovePrinterSettingsAndThumbnails))
                             {
-                                Report(reportProgress, pct, "正在清理工作表多餘空白格：" + entry.Name);
-                                int rowsRemoved;
-                                int cellsRemoved;
-                                byte[] cleaned = CleanWorksheetXml(originalData, options.MinifyXml, out rowsRemoved, out cellsRemoved);
+                                Report(reportProgress, pct, "正在清理工作表：" + entry.Name);
+                                int rowsRemoved = 0;
+                                int cellsRemoved = 0;
+                                byte[] cleaned = options.CleanEmptyRowsAndCells
+                                    ? CleanWorksheetXml(originalData, options.MinifyXml, options.RemovePrinterSettingsAndThumbnails, out rowsRemoved, out cellsRemoved)
+                                    : StripPageSetupRelIdFromWorksheet(originalData, options.MinifyXml);
+
                                 result.SheetsProcessed++;
                                 result.EmptyRowsRemoved += rowsRemoved;
                                 result.EmptyCellsRemoved += cellsRemoved;
 
-                                if (cleaned != null && cleaned.Length <= originalData.Length)
+                                if (cleaned != null && (cleaned.Length <= originalData.Length || options.RemovePrinterSettingsAndThumbnails))
                                 {
                                     finalData = cleaned;
                                 }
@@ -608,7 +662,46 @@ namespace ExcelSlimmer
             }
         }
 
-        private static byte[] CleanWorksheetXml(byte[] data, bool minify, out int emptyRowsRemoved, out int emptyCellsRemoved)
+        private static bool IsPrinterSettingsOrThumbnail(string normalizedName)
+        {
+            return normalizedName.StartsWith("xl/printerSettings/", StringComparison.OrdinalIgnoreCase)
+                || normalizedName.StartsWith("docProps/thumbnail.", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static byte[] StripPageSetupRelIdFromWorksheet(byte[] data, bool minify)
+        {
+            try
+            {
+                XDocument doc = LoadSafeXml(data, LoadOptions.None);
+                XElement root = doc.Root;
+                if (root == null) return null;
+
+                bool modified = StripPageSetupRelIdElement(root);
+                if (!modified && !minify) return null;
+                return SaveXDocument(doc, minify);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static bool StripPageSetupRelIdElement(XElement root)
+        {
+            bool modified = false;
+            foreach (XElement ps in root.Elements().Where(el => el.Name.LocalName == "pageSetup"))
+            {
+                XAttribute relIdAttr = ps.Attributes().FirstOrDefault(a => a.Name.LocalName == "id");
+                if (relIdAttr != null)
+                {
+                    relIdAttr.Remove();
+                    modified = true;
+                }
+            }
+            return modified;
+        }
+
+        private static byte[] CleanWorksheetXml(byte[] data, bool minify, bool stripPageSetupRelId, out int emptyRowsRemoved, out int emptyCellsRemoved)
         {
             emptyRowsRemoved = 0;
             emptyCellsRemoved = 0;
@@ -619,9 +712,14 @@ namespace ExcelSlimmer
                 XElement root = doc.Root;
                 if (root == null) return null;
 
-                    XNamespace ns = root.GetDefaultNamespace();
-                    XElement sheetData = root.Element(ns + "sheetData");
-                    if (sheetData == null) return SaveXDocument(doc, minify);
+                if (stripPageSetupRelId)
+                {
+                    StripPageSetupRelIdElement(root);
+                }
+
+                XNamespace ns = root.GetDefaultNamespace();
+                XElement sheetData = root.Element(ns + "sheetData");
+                if (sheetData == null) return SaveXDocument(doc, minify);
 
                     // Collect all row/column bounds used by merged cells so we never strip them
                     int maxMergedRow = 0;
@@ -1190,7 +1288,82 @@ namespace ExcelSlimmer
             }
         }
 
-        private static byte[] UpdateContentTypes(byte[] data, bool removeCalcChain, Dictionary<string, string> renamedMediaMap, bool minify)
+        private void DeduplicateMedia(
+            ZipArchive sourceArchive,
+            Dictionary<string, OptimizedMedia> optimizedMediaMap,
+            Dictionary<string, string> renamedMediaMap,
+            HashSet<string> duplicateMediaToRemove,
+            CompressionResult result,
+            ref long totalReadBytes)
+        {
+            try
+            {
+                Dictionary<string, string> hashToCanonicalPath = new Dictionary<string, string>(StringComparer.Ordinal);
+                using (SHA256 sha = SHA256.Create())
+                {
+                    foreach (ZipArchiveEntry entry in sourceArchive.Entries)
+                    {
+                        string norm = NormalizeEntryName(entry.FullName);
+                        if (!norm.StartsWith("xl/media/", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (string.IsNullOrEmpty(entry.Name) && norm.EndsWith("/")) continue;
+
+                        byte[] mediaBytes;
+                        string effectivePath;
+                        OptimizedMedia optMedia;
+                        if (optimizedMediaMap.TryGetValue(norm, out optMedia))
+                        {
+                            mediaBytes = optMedia.Data;
+                            effectivePath = optMedia.NewEntryPath;
+                        }
+                        else
+                        {
+                            mediaBytes = ReadEntryBytes(entry, ref totalReadBytes);
+                            effectivePath = norm;
+                        }
+
+                        byte[] hashBytes = sha.ComputeHash(mediaBytes);
+                        string hashHex = BitConverter.ToString(hashBytes).Replace("-", "");
+
+                        string canonicalPath;
+                        if (hashToCanonicalPath.TryGetValue(hashHex, out canonicalPath))
+                        {
+                            duplicateMediaToRemove.Add(norm);
+                            renamedMediaMap[norm] = canonicalPath;
+                            if (optimizedMediaMap.ContainsKey(norm))
+                            {
+                                optimizedMediaMap.Remove(norm);
+                            }
+
+                            result.DuplicateImagesRemoved++;
+                            result.DuplicateImageBytesSaved += mediaBytes.Length;
+                            _logger.LogInfo(string.Format("圖片去重：{0} 與 {1} 內容完全相同，已合併共用（省下 {2}）",
+                                Path.GetFileName(norm), Path.GetFileName(canonicalPath), FormatBytes(mediaBytes.Length)));
+                        }
+                        else
+                        {
+                            hashToCanonicalPath[hashHex] = effectivePath;
+                        }
+                    }
+                }
+            }
+            catch (InvalidDataException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning("檢查重複圖片時發生例外，已略過去重：" + ex.Message);
+                duplicateMediaToRemove.Clear();
+            }
+        }
+
+        private static byte[] UpdateContentTypes(
+            byte[] data,
+            bool removeCalcChain,
+            bool removePrinterAndThumbnail,
+            Dictionary<string, string> renamedMediaMap,
+            HashSet<string> duplicateMediaToRemove,
+            bool minify)
         {
             try
             {
@@ -1198,54 +1371,104 @@ namespace ExcelSlimmer
                 XElement root = doc.Root;
                 if (root == null) return data;
 
-                    XNamespace ns = root.GetDefaultNamespace();
+                XNamespace ns = root.GetDefaultNamespace();
 
-                    if (removeCalcChain)
+                if (removeCalcChain)
+                {
+                    List<XElement> toRemove = root.Elements()
+                        .Where(el => el.Name.LocalName == "Override"
+                            && el.Attribute("PartName") != null
+                            && string.Equals(el.Attribute("PartName").Value, "/xl/calcChain.xml", StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+                    foreach (XElement el in toRemove) el.Remove();
+                }
+
+                if (removePrinterAndThumbnail)
+                {
+                    List<XElement> toRemove = root.Elements()
+                        .Where(el => el.Name.LocalName == "Override"
+                            && el.Attribute("PartName") != null
+                            && (el.Attribute("PartName").Value.StartsWith("/xl/printerSettings/", StringComparison.OrdinalIgnoreCase)
+                                || el.Attribute("PartName").Value.StartsWith("/docProps/thumbnail.", StringComparison.OrdinalIgnoreCase)))
+                        .ToList();
+                    foreach (XElement el in toRemove) el.Remove();
+                }
+
+                if (duplicateMediaToRemove != null && duplicateMediaToRemove.Count > 0)
+                {
+                    List<XElement> dupOverrides = root.Elements()
+                        .Where(el => el.Name.LocalName == "Override"
+                            && el.Attribute("PartName") != null
+                            && duplicateMediaToRemove.Contains(el.Attribute("PartName").Value.TrimStart('/')))
+                        .ToList();
+                    foreach (XElement el in dupOverrides) el.Remove();
+                }
+
+                if (renamedMediaMap != null && renamedMediaMap.Count > 0)
+                {
+                    bool hasJpgDefault = root.Elements()
+                        .Any(el => el.Name.LocalName == "Default"
+                            && el.Attribute("Extension") != null
+                            && string.Equals(el.Attribute("Extension").Value, "jpg", StringComparison.OrdinalIgnoreCase));
+
+                    if (!hasJpgDefault && renamedMediaMap.Values.Any(v => v.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase)))
                     {
-                        List<XElement> toRemove = root.Elements()
-                            .Where(el => el.Name.LocalName == "Override"
-                                && el.Attribute("PartName") != null
-                                && string.Equals(el.Attribute("PartName").Value, "/xl/calcChain.xml", StringComparison.OrdinalIgnoreCase))
-                            .ToList();
-                        foreach (XElement el in toRemove) el.Remove();
+                        XElement jpgDefault = new XElement(ns + "Default",
+                            new XAttribute("Extension", "jpg"),
+                            new XAttribute("ContentType", "image/jpeg"));
+                        root.AddFirst(jpgDefault);
                     }
 
-                    if (renamedMediaMap != null && renamedMediaMap.Count > 0)
+                    // Also update any explicit <Override PartName="/xl/media/xxx.png" .../> if present
+                    foreach (XElement ov in root.Elements().Where(el => el.Name.LocalName == "Override"))
                     {
-                        bool hasJpgDefault = root.Elements()
-                            .Any(el => el.Name.LocalName == "Default"
-                                && el.Attribute("Extension") != null
-                                && string.Equals(el.Attribute("Extension").Value, "jpg", StringComparison.OrdinalIgnoreCase));
+                        XAttribute partAttr = ov.Attribute("PartName");
+                        if (partAttr == null) continue;
+                        string normPart = partAttr.Value.TrimStart('/');
+                        if (duplicateMediaToRemove != null && duplicateMediaToRemove.Contains(normPart)) continue;
 
-                        if (!hasJpgDefault)
+                        string newPath;
+                        if (renamedMediaMap.TryGetValue(normPart, out newPath))
                         {
-                            XElement jpgDefault = new XElement(ns + "Default",
-                                new XAttribute("Extension", "jpg"),
-                                new XAttribute("ContentType", "image/jpeg"));
-                            root.AddFirst(jpgDefault);
-                        }
-
-                        // Also update any explicit <Override PartName="/xl/media/xxx.png" .../> if present
-                        foreach (XElement ov in root.Elements().Where(el => el.Name.LocalName == "Override"))
-                        {
-                            XAttribute partAttr = ov.Attribute("PartName");
-                            if (partAttr == null) continue;
-                            string normPart = partAttr.Value.TrimStart('/');
-                            string newPath;
-                            if (renamedMediaMap.TryGetValue(normPart, out newPath))
+                            partAttr.Value = "/" + newPath;
+                            XAttribute ctAttr = ov.Attribute("ContentType");
+                            if (ctAttr != null && newPath.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase))
                             {
-                                partAttr.Value = "/" + newPath;
-                                XAttribute ctAttr = ov.Attribute("ContentType");
-                                if (ctAttr != null) ctAttr.Value = "image/jpeg";
+                                ctAttr.Value = "image/jpeg";
                             }
                         }
                     }
+                }
 
-                    return SaveXDocument(doc, minify);
+                return SaveXDocument(doc, minify);
             }
             catch
             {
                 return data;
+            }
+        }
+
+        private static byte[] RemovePrinterAndThumbnailFromRels(byte[] data, bool minify)
+        {
+            try
+            {
+                XDocument doc = LoadSafeXml(data, LoadOptions.None);
+                if (doc.Root == null) return null;
+
+                List<XElement> toRemove = doc.Root.Elements()
+                    .Where(el => el.Name.LocalName == "Relationship"
+                        && el.Attribute("Target") != null
+                        && (el.Attribute("Target").Value.IndexOf("printerSettings/", StringComparison.OrdinalIgnoreCase) >= 0
+                            || el.Attribute("Target").Value.IndexOf("docProps/thumbnail.", StringComparison.OrdinalIgnoreCase) >= 0))
+                    .ToList();
+
+                if (toRemove.Count == 0) return null;
+                foreach (XElement el in toRemove) el.Remove();
+                return SaveXDocument(doc, minify);
+            }
+            catch
+            {
+                return null;
             }
         }
 
