@@ -21,6 +21,9 @@ namespace ExcelSlimmer
             }
         }
 
+        private const string GitHubRepoUrl = "https://github.com/coffeedo-hi/ExcelSlimmer";
+        private const string GitHubReleasesUrl = "https://github.com/coffeedo-hi/ExcelSlimmer/releases";
+
         private readonly AppLogger _logger;
         private readonly ExcelCompressor _compressor;
 
@@ -534,9 +537,145 @@ namespace ExcelSlimmer
 
             footerPanel.Controls.Add(lblCredit);
 
+            // Top MenuStrip ("說明(H)")
+            MenuStrip menuStrip = new MenuStrip();
+            menuStrip.Dock = DockStyle.Top;
+            menuStrip.BackColor = Color.White;
+            menuStrip.Font = new Font("Microsoft JhengHei UI", 9F, FontStyle.Regular);
+
+            ToolStripMenuItem helpMenu = new ToolStripMenuItem("說明(&H)");
+            ToolStripMenuItem aboutItem = new ToolStripMenuItem("使用說明與取得位置(&U)...");
+            aboutItem.Click += OnHelpAboutClick;
+
+            ToolStripMenuItem repoItem = new ToolStripMenuItem("前往 GitHub 專案首頁（含完整說明）(&G)");
+            repoItem.Click += (s, e) => OpenSafeUrl(GitHubRepoUrl);
+
+            ToolStripMenuItem releaseItem = new ToolStripMenuItem("下載最新版 (GitHub Releases)(&R)");
+            releaseItem.Click += (s, e) => OpenSafeUrl(GitHubReleasesUrl);
+
+            helpMenu.DropDownItems.Add(aboutItem);
+            helpMenu.DropDownItems.Add(new ToolStripSeparator());
+            helpMenu.DropDownItems.Add(repoItem);
+            helpMenu.DropDownItems.Add(releaseItem);
+            menuStrip.Items.Add(helpMenu);
+
+            MainMenuStrip = menuStrip;
+
             Controls.Add(mainPanel);
             Controls.Add(footerPanel);
             Controls.Add(headerPanel);
+            Controls.Add(menuStrip);
+        }
+
+        private void OnHelpAboutClick(object sender, EventArgs e)
+        {
+            using (Form dlg = new Form())
+            {
+                dlg.Text = "使用說明與取得位置 - EXCEL減肥壓縮工具 ver1.1";
+                dlg.Size = new Size(560, 420);
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.MaximizeBox = false;
+                dlg.MinimizeBox = false;
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.BackColor = Color.White;
+                dlg.Font = new Font("Microsoft JhengHei UI", 9.5F, FontStyle.Regular);
+                dlg.Icon = Icon;
+
+                Label lblHeader = new Label();
+                lblHeader.Text = "EXCEL減肥壓縮工具 ver1.1";
+                lblHeader.Font = new Font("Microsoft JhengHei UI", 13F, FontStyle.Bold);
+                lblHeader.ForeColor = Color.FromArgb(24, 90, 58);
+                lblHeader.AutoSize = true;
+                lblHeader.Location = new Point(20, 16);
+
+                Label lblDesc = new Label();
+                lblDesc.Text =
+                    "【快速使用方式】\r\n" +
+                    "1. 將一或多個 Excel 檔案（.xlsx / .xlsm）或資料夾直接拖曳進視窗，或點「瀏覽新增...」複選。\r\n" +
+                    "2. 確認減肥選項（空白格清理、圖片壓縮/轉JPEG、刪除裁剪區、重複圖片去重、印表機設定清理）。\r\n" +
+                    "3. 預設於原檔同資料夾另存 _compressed 新檔（亦可勾選指定輸出資料夾），絕不破壞原檔。\r\n" +
+                    "4. 點擊「開始執行壓縮減肥」，完成後可查看減肥比例與每日 LOG 紀錄。\r\n\r\n" +
+                    "【程式取得位置與完整文件（GitHub）】";
+                lblDesc.Location = new Point(20, 50);
+                lblDesc.Size = new Size(505, 165);
+                lblDesc.ForeColor = Color.FromArgb(50, 50, 50);
+
+                Label lblRepoCaption = new Label();
+                lblRepoCaption.Text = "專案首頁與說明：";
+                lblRepoCaption.AutoSize = true;
+                lblRepoCaption.Location = new Point(20, 224);
+
+                LinkLabel lnkRepo = new LinkLabel();
+                lnkRepo.Text = GitHubRepoUrl;
+                lnkRepo.AutoSize = true;
+                lnkRepo.Location = new Point(132, 224);
+                lnkRepo.LinkClicked += (s, args) => OpenSafeUrl(GitHubRepoUrl);
+
+                Label lblRelCaption = new Label();
+                lblRelCaption.Text = "執行檔下載頁：";
+                lblRelCaption.AutoSize = true;
+                lblRelCaption.Location = new Point(20, 254);
+
+                LinkLabel lnkRel = new LinkLabel();
+                lnkRel.Text = GitHubReleasesUrl;
+                lnkRel.AutoSize = true;
+                lnkRel.Location = new Point(132, 254);
+                lnkRel.LinkClicked += (s, args) => OpenSafeUrl(GitHubReleasesUrl);
+
+                Label lblAuthor = new Label();
+                lblAuthor.Text = "by ㄚ龍ㄟ唉製作";
+                lblAuthor.ForeColor = Color.Gray;
+                lblAuthor.AutoSize = true;
+                lblAuthor.Location = new Point(20, 300);
+
+                Button btnCopyUrl = new Button();
+                btnCopyUrl.Text = "複製 GitHub 網址";
+                btnCopyUrl.Size = new Size(135, 32);
+                btnCopyUrl.Location = new Point(280, 330);
+                btnCopyUrl.FlatStyle = FlatStyle.System;
+                btnCopyUrl.Click += (s, args) =>
+                {
+                    Clipboard.SetText(GitHubRepoUrl);
+                    MessageBox.Show(dlg, "已複製 GitHub 網址：\n" + GitHubRepoUrl, "已複製", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                };
+
+                Button btnClose = new Button();
+                btnClose.Text = "關閉";
+                btnClose.Size = new Size(96, 32);
+                btnClose.Location = new Point(425, 330);
+                btnClose.FlatStyle = FlatStyle.System;
+                btnClose.DialogResult = DialogResult.OK;
+
+                dlg.Controls.Add(lblHeader);
+                dlg.Controls.Add(lblDesc);
+                dlg.Controls.Add(lblRepoCaption);
+                dlg.Controls.Add(lnkRepo);
+                dlg.Controls.Add(lblRelCaption);
+                dlg.Controls.Add(lnkRel);
+                dlg.Controls.Add(lblAuthor);
+                dlg.Controls.Add(btnCopyUrl);
+                dlg.Controls.Add(btnClose);
+                dlg.AcceptButton = btnClose;
+
+                dlg.ShowDialog(this);
+            }
+        }
+
+        private void OpenSafeUrl(string url)
+        {
+            if (string.IsNullOrEmpty(url) || !url.StartsWith("https://github.com/coffeedo-hi/ExcelSlimmer", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            try
+            {
+                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError("開啟網頁連結失敗：" + url, ex);
+                MessageBox.Show(this, "無法開啟瀏覽器：" + ex.Message, "錯誤", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
 
         private void OnCompressImagesChanged(object sender, EventArgs e)
