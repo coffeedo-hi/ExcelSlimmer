@@ -38,11 +38,17 @@ namespace ExcelSlimmer
         private CheckBox _chkCompressImages;
         private CheckBox _chkDeleteCroppedImages;
         private CheckBox _chkConvertPngToJpeg;
+        private CheckBox _chkDeduplicateImages;
+        private CheckBox _chkRemovePrinterSettings;
         private ComboBox _cboTargetPpi;
         private NumericUpDown _numJpegQuality;
         private NumericUpDown _numMaxImageDim;
         private CheckBox _chkRemoveCalcChain;
         private CheckBox _chkMinifyXml;
+
+        private CheckBox _chkCustomOutputDir;
+        private TextBox _txtOutputDir;
+        private Button _btnBrowseOutputDir;
 
         private Button _btnExecute;
         private Button _btnOpenOutputFolder;
@@ -69,8 +75,8 @@ namespace ExcelSlimmer
 
             InitializeUI();
 
-            _logger.LogInfo("應用程式已啟動 (EXCEL減肥壓縮工具 ver1.0)。");
-            AppendStatus("歡迎使用 EXCEL減肥壓縮工具 ver1.0！", Color.FromArgb(30, 80, 140), true);
+            _logger.LogInfo("應用程式已啟動 (EXCEL減肥壓縮工具 ver1.1)。");
+            AppendStatus("歡迎使用 EXCEL減肥壓縮工具 ver1.1！", Color.FromArgb(30, 80, 140), true);
             AppendStatus("• 可一次拖曳多個 .xlsx / .xlsm 檔案（或資料夾）進視窗，或點擊「瀏覽新增...」複選檔案。", Color.FromArgb(70, 70, 70), false);
             AppendStatus("• 執行後會各自另存新檔（檔名加上 _compressed），絕不覆蓋或破壞原始檔案。", Color.FromArgb(70, 70, 70), false);
             AppendStatus("• LOG 紀錄位置：" + _logger.CurrentLogFilePath
@@ -80,9 +86,9 @@ namespace ExcelSlimmer
 
         private void InitializeUI()
         {
-            Text = "EXCEL減肥壓縮工具 ver1.0";
-            Size = new Size(780, 770);
-            MinimumSize = new Size(720, 710);
+            Text = "EXCEL減肥壓縮工具 ver1.1";
+            Size = new Size(780, 820);
+            MinimumSize = new Size(720, 760);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.FromArgb(245, 247, 250);
             Font = new Font("Microsoft JhengHei UI", 9.5F, FontStyle.Regular);
@@ -112,7 +118,7 @@ namespace ExcelSlimmer
             headerPanel.Padding = new Padding(18, 10, 18, 8);
 
             Label lblTitle = new Label();
-            lblTitle.Text = "EXCEL減肥壓縮工具 ver1.0";
+            lblTitle.Text = "EXCEL減肥壓縮工具 ver1.1";
             lblTitle.ForeColor = Color.White;
             lblTitle.Font = new Font("Microsoft JhengHei UI", 14.5F, FontStyle.Bold);
             lblTitle.AutoSize = true;
@@ -137,10 +143,10 @@ namespace ExcelSlimmer
             _grpFile = new GroupBox();
             _grpFile.Text = " 1. 選擇或拖曳 Excel 檔案（支援同時多檔拖曳，目前 0 個檔案） ";
             _grpFile.Dock = DockStyle.Top;
-            _grpFile.Height = 166;
+            _grpFile.Height = 198;
             _grpFile.Font = new Font("Microsoft JhengHei UI", 9.5F, FontStyle.Bold);
             _grpFile.ForeColor = Color.FromArgb(40, 40, 40);
-            _grpFile.Padding = new Padding(12, 8, 12, 10);
+            _grpFile.Padding = new Padding(12, 8, 12, 8);
 
             _dropPanel = new Panel();
             _dropPanel.Dock = DockStyle.Top;
@@ -221,14 +227,51 @@ namespace ExcelSlimmer
             fileQueuePanel.Controls.Add(_lstFiles);
             fileQueuePanel.Controls.Add(fileBtnPanel);
 
+            Panel outputDirPanel = new Panel();
+            outputDirPanel.Dock = DockStyle.Bottom;
+            outputDirPanel.Height = 32;
+            outputDirPanel.Padding = new Padding(0, 6, 0, 0);
+
+            _chkCustomOutputDir = new CheckBox();
+            _chkCustomOutputDir.Text = "指定輸出資料夾：";
+            _chkCustomOutputDir.AutoSize = true;
+            _chkCustomOutputDir.Dock = DockStyle.Left;
+            _chkCustomOutputDir.Font = new Font("Microsoft JhengHei UI", 9F, FontStyle.Regular);
+            _chkCustomOutputDir.Padding = new Padding(0, 2, 4, 0);
+            _chkCustomOutputDir.CheckedChanged += OnCustomOutputDirChanged;
+
+            _btnBrowseOutputDir = new Button();
+            _btnBrowseOutputDir.Text = "選擇...";
+            _btnBrowseOutputDir.Dock = DockStyle.Right;
+            _btnBrowseOutputDir.Width = 76;
+            _btnBrowseOutputDir.Font = new Font("Microsoft JhengHei UI", 9F, FontStyle.Regular);
+            _btnBrowseOutputDir.FlatStyle = FlatStyle.System;
+            _btnBrowseOutputDir.Enabled = false;
+            _btnBrowseOutputDir.Click += OnBrowseOutputDirClick;
+
+            Panel outSpacer = new Panel { Dock = DockStyle.Right, Width = 6 };
+
+            _txtOutputDir = new TextBox();
+            _txtOutputDir.Dock = DockStyle.Fill;
+            _txtOutputDir.ReadOnly = true;
+            _txtOutputDir.Font = new Font("Microsoft JhengHei UI", 9F, FontStyle.Regular);
+            _txtOutputDir.Text = "（預設：與各原始檔案相同資料夾）";
+            _txtOutputDir.Enabled = false;
+
+            outputDirPanel.Controls.Add(_txtOutputDir);
+            outputDirPanel.Controls.Add(outSpacer);
+            outputDirPanel.Controls.Add(_btnBrowseOutputDir);
+            outputDirPanel.Controls.Add(_chkCustomOutputDir);
+
             _grpFile.Controls.Add(fileQueuePanel);
+            _grpFile.Controls.Add(outputDirPanel);
             _grpFile.Controls.Add(_dropPanel);
 
             // 2. Compression Options Group
             GroupBox grpOptions = new GroupBox();
             grpOptions.Text = " 2. 壓縮與減肥選項 ";
             grpOptions.Dock = DockStyle.Top;
-            grpOptions.Height = 168;
+            grpOptions.Height = 194;
             grpOptions.Font = new Font("Microsoft JhengHei UI", 9.5F, FontStyle.Bold);
             grpOptions.ForeColor = Color.FromArgb(40, 40, 40);
 
@@ -321,6 +364,20 @@ namespace ExcelSlimmer
             _chkMinifyXml.Font = new Font("Microsoft JhengHei UI", 9F, FontStyle.Regular);
             _chkMinifyXml.Location = new Point(14, 138);
 
+            _chkDeduplicateImages = new CheckBox();
+            _chkDeduplicateImages.Text = "重複圖片自動去重（100% 無損合併相同圖片）";
+            _chkDeduplicateImages.Checked = true;
+            _chkDeduplicateImages.AutoSize = true;
+            _chkDeduplicateImages.Font = new Font("Microsoft JhengHei UI", 9F, FontStyle.Regular);
+            _chkDeduplicateImages.Location = new Point(14, 166);
+
+            _chkRemovePrinterSettings = new CheckBox();
+            _chkRemovePrinterSettings.Text = "移除印表機設定與縮圖快取";
+            _chkRemovePrinterSettings.Checked = true;
+            _chkRemovePrinterSettings.AutoSize = true;
+            _chkRemovePrinterSettings.Font = new Font("Microsoft JhengHei UI", 9F, FontStyle.Regular);
+            _chkRemovePrinterSettings.Location = new Point(375, 166);
+
             grpOptions.Controls.Add(_chkCleanEmpty);
             grpOptions.Controls.Add(_chkRemoveCalcChain);
             grpOptions.Controls.Add(_chkCompressImages);
@@ -333,6 +390,8 @@ namespace ExcelSlimmer
             grpOptions.Controls.Add(_chkConvertPngToJpeg);
             grpOptions.Controls.Add(_chkDeleteCroppedImages);
             grpOptions.Controls.Add(_chkMinifyXml);
+            grpOptions.Controls.Add(_chkDeduplicateImages);
+            grpOptions.Controls.Add(_chkRemovePrinterSettings);
 
             // 3. Action Buttons & Progress Panel
             Panel actionPanel = new Panel();
@@ -715,6 +774,46 @@ namespace ExcelSlimmer
             }
         }
 
+        private void OnCustomOutputDirChanged(object sender, EventArgs e)
+        {
+            bool custom = _chkCustomOutputDir.Checked;
+            _btnBrowseOutputDir.Enabled = custom && !_isRunning;
+            _txtOutputDir.Enabled = custom && !_isRunning;
+            if (!custom)
+            {
+                _txtOutputDir.Text = "（預設：與各原始檔案相同資料夾）";
+            }
+            else if (string.IsNullOrWhiteSpace(_txtOutputDir.Text) || _txtOutputDir.Text.StartsWith("（預設"))
+            {
+                _txtOutputDir.Text = "";
+                OnBrowseOutputDirClick(sender, e);
+            }
+        }
+
+        private void OnBrowseOutputDirClick(object sender, EventArgs e)
+        {
+            if (_isRunning) return;
+
+            using (FolderBrowserDialog fbd = new FolderBrowserDialog())
+            {
+                fbd.Description = "選擇統一儲存壓縮後 Excel 檔案的資料夾";
+                fbd.ShowNewFolderButton = true;
+                if (Directory.Exists(_txtOutputDir.Text))
+                {
+                    fbd.SelectedPath = _txtOutputDir.Text;
+                }
+                if (fbd.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(fbd.SelectedPath))
+                {
+                    _txtOutputDir.Text = fbd.SelectedPath;
+                    _logger.LogInfo("使用者設定自訂輸出資料夾：" + fbd.SelectedPath);
+                }
+                else if (string.IsNullOrWhiteSpace(_txtOutputDir.Text))
+                {
+                    _chkCustomOutputDir.Checked = false;
+                }
+            }
+        }
+
         private async void OnExecuteClick(object sender, EventArgs e)
         {
             if (_isRunning) return;
@@ -724,6 +823,18 @@ namespace ExcelSlimmer
                 MessageBox.Show(this, "請先選擇或拖曳至少一個 Excel 檔案 (.xlsx / .xlsm)！", "尚未選擇檔案", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 _logger.LogWarning("使用者點擊執行，但待處理清單為空。");
                 return;
+            }
+
+            string customOutputDir = null;
+            if (_chkCustomOutputDir.Checked)
+            {
+                string dir = _txtOutputDir.Text.Trim();
+                if (string.IsNullOrEmpty(dir) || dir.StartsWith("（預設"))
+                {
+                    MessageBox.Show(this, "已勾選「指定輸出資料夾」，請先選擇有效的輸出資料夾！", "未指定輸出資料夾", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                customOutputDir = dir;
             }
 
             List<string> filesToProcess = new List<string>();
@@ -742,11 +853,14 @@ namespace ExcelSlimmer
                 CompressImages = _chkCompressImages.Checked,
                 DeleteCroppedImageAreas = _chkDeleteCroppedImages.Checked,
                 ConvertOpaquePngToJpeg = _chkConvertPngToJpeg.Checked,
+                DeduplicateImages = _chkDeduplicateImages.Checked,
                 TargetPpi = GetSelectedTargetPpi(),
                 JpegQuality = (int)_numJpegQuality.Value,
                 MaxImageDimension = (int)_numMaxImageDim.Value,
                 RemoveCalcChain = _chkRemoveCalcChain.Checked,
-                MinifyXml = _chkMinifyXml.Checked
+                RemovePrinterSettingsAndThumbnails = _chkRemovePrinterSettings.Checked,
+                MinifyXml = _chkMinifyXml.Checked,
+                OutputDirectory = customOutputDir
             };
 
             int totalFiles = filesToProcess.Count;
@@ -804,15 +918,18 @@ namespace ExcelSlimmer
                     AppendStatus(string.Format("  ✔ 成功：{0} → {1}（減少 {2} / {3:F2}%，耗時 {4:F2}s）",
                         origStr, newStr, savedStr, result.SavedPercent, result.Elapsed.TotalSeconds),
                         Color.FromArgb(20, 120, 60), true);
-                    AppendStatus(string.Format("    明細：掃描 {0} 工作表｜移除 {1:N0} 空白列、{2:N0} 空白格｜刪除 {3} 裁剪區（省 {4}）｜壓縮 {5} 圖片（省 {6}，{7} PNG轉JPEG）｜移除快取：{8}",
+                    AppendStatus(string.Format("    明細：掃描 {0} 工作表｜移除 {1:N0} 空白列、{2:N0} 空白格｜去重 {3} 圖片（省 {4}）｜刪除 {5} 裁剪區（省 {6}）｜壓縮 {7} 圖片（省 {8}，{9} PNG轉JPEG）｜移除印表/縮圖：{10}｜移除運算快取：{11}",
                         result.SheetsProcessed,
                         result.EmptyRowsRemoved,
                         result.EmptyCellsRemoved,
+                        result.DuplicateImagesRemoved,
+                        ExcelCompressor.FormatBytes(result.DuplicateImageBytesSaved),
                         result.ImagesCropped,
                         ExcelCompressor.FormatBytes(result.CroppedBytesSaved),
                         result.ImagesCompressed,
                         ExcelCompressor.FormatBytes(result.ImageBytesSaved),
                         result.PngConvertedToJpeg,
+                        result.PrinterSettingsAndThumbnailsRemoved,
                         result.CalcChainRemoved ? "是" : "否"), Color.FromArgb(70, 70, 70), false);
                     AppendStatus(string.Format("    另存新檔：{0}", result.OutputPath), Color.FromArgb(30, 80, 140), false);
                     if (result.HasVbaMacros)
@@ -962,6 +1079,11 @@ namespace ExcelSlimmer
             _chkCleanEmpty.Enabled = !running;
             _chkCompressImages.Enabled = !running;
             _chkDeleteCroppedImages.Enabled = !running;
+            _chkDeduplicateImages.Enabled = !running;
+            _chkRemovePrinterSettings.Enabled = !running;
+            _chkCustomOutputDir.Enabled = !running;
+            _txtOutputDir.Enabled = !running && _chkCustomOutputDir.Checked;
+            _btnBrowseOutputDir.Enabled = !running && _chkCustomOutputDir.Checked;
             _cboTargetPpi.Enabled = !running && _chkCompressImages.Checked;
             _chkConvertPngToJpeg.Enabled = !running && _chkCompressImages.Checked;
             _numJpegQuality.Enabled = !running && _chkCompressImages.Checked;
